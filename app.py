@@ -37,8 +37,8 @@ from models.SpaTrackV2.models.vggt4track.utils.load_fn import preprocess_image
 from models.SpaTrackV2.models.predictor import Predictor
 
 from sam2.build_sam import build_sam2_video_predictor
-from amodal3r.pipelines import Amodal3RImageTo3DPipeline
-from amodal3r.utils import render_utils, postprocessing_utils
+# from amodal3r.pipelines import Amodal3RImageTo3DPipeline
+# from amodal3r.utils import render_utils, postprocessing_utils
 
 from trellis.pipelines import TrellisImageTo3DPipeline
 from trellis.utils import render_utils as render_utils_hi3dgen
@@ -60,6 +60,11 @@ try:
 except ImportError as e:
     logger.error(f"Failed to import custom modules: {e}")
     raise
+
+import gc
+def gpu_cleanup():
+    gc.collect()
+    torch.cuda.empty_cache()
 
 # Constants
 MAX_FRAMES_OFFLINE = 50
@@ -115,14 +120,15 @@ tracker_model_online.eval()
 predictor = get_sam_predictor()
 print("✅ SpatialTrackerV2 models loaded successfully!")
 
-print("🚀 Initializing Amodal3R models...")
-trellis_pipeline = Amodal3RImageTo3DPipeline.from_pretrained("checkpoints/OnePoseViaGen/Amodal3R")
-trellis_pipeline.cuda()
-print("✅ Amodal3R models loaded successfully!")
+# print("🚀 Initializing Amodal3R models...")
+# trellis_pipeline = Amodal3RImageTo3DPipeline.from_pretrained("checkpoints/OnePoseViaGen/Amodal3R")
+# trellis_pipeline.cuda()
+# print("✅ Amodal3R models loaded successfully!")
 
 print("🚀 Initializing Hi3dGen_Color models...")
 hi3dgen_pipeline = TrellisImageTo3DPipeline.from_pretrained("checkpoints/OnePoseViaGen/Hi3DGen_Color")
 hi3dgen_pipeline.cuda()
+# hi3dgen_pipeline = hi3dgen_pipeline.to("cpu")
 print("✅ Hi3dGen_Color models loaded successfully!")
 
 gr.set_static_paths(paths=[Path.cwd().absolute()/"_viz"]) 
@@ -767,6 +773,8 @@ def segment_video(objects, original_image_state, fps=VIDEO_FPS):
     convert_video_to_mp4(output_video_path, output_video_path_new)
     os.remove(output_video_path)
 
+    gpu_cleanup()
+
     return output_video_path_new
 
 def convert_video_to_mp4(input_path, output_path):
@@ -849,6 +857,8 @@ def estimate_depth_intrinsic(grid_size, vo_points, fps, original_image_state, pr
         convert_depth_images_to_video(depth_names, depth_video_path, fps=VIDEO_FPS)
         convert_video_to_mp4(depth_video_path, depth_video_path_new)
         os.remove(depth_video_path)
+
+        gpu_cleanup()
 
         return depth_video_path_new
     
@@ -1054,6 +1064,8 @@ def generate_model_and_rescale_model(original_image_state, seed, randomize_seed,
     high_mesh.vertices = high_mesh.vertices * scale
     high_mesh.export(high_mesh_path)
 
+    gpu_cleanup()
+
     return video_path, scaled_model_path, high_mesh_path
 
 def mask_image(rgb_path, mask_path) -> Image.Image:
@@ -1120,6 +1132,7 @@ def generate_3d(image: Image.Image, mask, temp_dir,
         seed = np.random.randint(0, MAX_SEED)
     
     if is_occluded:
+        raise RuntimeError('Not supported')
         outputs = trellis_pipeline.run_multi_image(
             [image],
             [mask],
@@ -1156,20 +1169,23 @@ def generate_3d(image: Image.Image, mask, temp_dir,
         trimesh_mesh = postprocessing_utils.to_glb(generated_gs, generated_mesh, verbose=False)
         
     else:
-        outputs = hi3dgen_pipeline.run(
-            image,
-            seed=seed,
-            formats=["mesh", "gaussian"],
-            preprocess_image=True,
-            sparse_structure_sampler_params={
-                "steps": ss_sampling_steps,
-                "cfg_strength": ss_guidance_strength,
-            },
-            slat_sampler_params={
-                "steps": slat_sampling_steps,
-                "cfg_strength": slat_guidance_strength,
-            },
-        )
+        # hi3dgen_pipeline = hi3dgen_pipeline.to("cuda")
+        with torch.no_grad():
+            outputs = hi3dgen_pipeline.run(
+                image,
+                seed=seed,
+                formats=["mesh", "gaussian"],
+                preprocess_image=True,
+                sparse_structure_sampler_params={
+                    "steps": ss_sampling_steps,
+                    "cfg_strength": ss_guidance_strength,
+                },
+                slat_sampler_params={
+                    "steps": slat_sampling_steps,
+                    "cfg_strength": slat_guidance_strength,
+                },
+            )
+        # hi3dgen_pipeline = hi3dgen_pipeline.to("cpu")
         generated_mesh = outputs['mesh'][0]
         generated_gs = outputs['gaussian'][0]
             
@@ -1295,6 +1311,8 @@ def estimate_query_poses(original_image_state, scaled_model_path, high_mesh_path
     render_high_model_to_normal_video(poses, rgb_names, intrinsics, high_mesh_path, normal_video_path, fps=VIDEO_FPS, device='cuda')
     convert_video_to_mp4(normal_video_path, normal_video_path_new)
     os.remove(normal_video_path)
+
+    gpu_cleanup()
     return normal_video_path_new
 
 def clear_all():
